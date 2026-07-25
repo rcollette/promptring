@@ -181,6 +181,53 @@ class Enrich(unittest.TestCase):
         self.assertEqual(enrich.last_assistant_state(path, ""),
                          ("All tests pass.", False))
 
+    def test_active_background_agent_keeps_main_session_pending(self):
+        path = self._transcript([
+            {"type": "assistant.message",
+             "data": {"content": "",
+                      "toolRequests": [{"name": "task"}]}},
+            {"type": "assistant.message",
+             "data": {"agentId": "call_t074",
+                      "content": "Continuing T074.",
+                      "toolRequests": [{"name": "edit"}]}},
+            {"type": "assistant.message",
+             "data": {"content": "T073 is complete. T074 remains in progress.",
+                      "toolRequests": []}},
+        ])
+        self.assertEqual(
+            enrich.last_assistant_state(path, ""),
+            ("T073 is complete. T074 remains in progress.", True))
+
+    def test_stopped_background_agents_do_not_block_main_completion(self):
+        path = self._transcript([
+            {"type": "assistant.message",
+             "data": {"agentId": "call_t073",
+                      "content": "T073 complete.", "toolRequests": []}},
+            {"type": "hook.start",
+             "data": {"hookType": "agentStop",
+                      "input": {"sessionId": "call_t073"}}},
+            {"type": "assistant.message",
+             "data": {"content": "All work is complete.", "toolRequests": []}},
+        ])
+        self.assertEqual(
+            enrich.last_assistant_state(path, ""),
+            ("All work is complete.", False))
+
+    def test_subagent_messages_do_not_replace_main_message(self):
+        path = self._transcript([
+            {"type": "assistant.message",
+             "data": {"content": "Main task complete.", "toolRequests": []}},
+            {"type": "assistant.message",
+             "data": {"agentId": "call_worker",
+                      "content": "Worker detail.", "toolRequests": []}},
+            {"type": "hook.start",
+             "data": {"hookType": "agentStop",
+                      "input": {"sessionId": "call_worker"}}},
+        ])
+        self.assertEqual(
+            enrich.last_assistant_state(path, ""),
+            ("Main task complete.", False))
+
     def test_task_complete_is_a_terminal_tool_request(self):
         path = self._transcript([
             {"type": "assistant.message",

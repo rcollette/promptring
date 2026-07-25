@@ -63,11 +63,17 @@ def summarize(text):
 
 
 def last_assistant_state(transcript_path, session_id):
-    """Return ``(content, has_tool_requests)`` for the final assistant event.
+    """Return ``(content, has_pending_work)`` for the main assistant.
 
     An assistant message that requests tools commonly has empty content.  It
     must still replace the previous message: otherwise callers can mistake an
     older completion-looking response for the end of the current turn.
+
+    Background agents are interleaved into the main transcript and carry an
+    ``agentId``. Copilot may emit a main-agent ``agentStop`` after reporting
+    one agent's result while another agent is still running. Track those agent
+    lifecycles separately and treat any agent without its own ``agentStop`` as
+    pending work.
     """
     paths = []
     if transcript_path:
@@ -81,17 +87,30 @@ def last_assistant_state(transcript_path, session_id):
             if not p or not os.path.isfile(p):
                 continue
             last = None
+            active_agents = set()
             with open(p, encoding="utf-8", errors="replace") as fh:
                 for ln in fh:
                     ln = ln.strip()
-                    if not ln or '"assistant.message"' not in ln:
+                    if not ln:
                         continue
                     try:
                         obj = json.loads(ln)
                     except Exception:
                         continue
-                    if obj.get("type") == "assistant.message":
-                        data = obj.get("data") or {}
+                    event_type = obj.get("type")
+                    data = obj.get("data") or {}
+                    agent_id = data.get("agentId")
+                    if isinstance(agent_id, str) and agent_id.startswith("call_"):
+                        active_agents.add(agent_id)
+                    if (event_type == "hook.start"
+                            and data.get("hookType") == "agentStop"):
+                        hook_input = data.get("input") or {}
+                        stopped_id = (
+                            hook_input.get("session_id")
+                            or hook_input.get("sessionId") or "")
+                        if stopped_id.startswith("call_"):
+                            active_agents.discard(stopped_id)
+                    if event_type == "assistant.message" and not agent_id:
                         content = data.get("content")
                         requests = data.get("toolRequests")
                         if requests is None:
@@ -104,7 +123,7 @@ def last_assistant_state(transcript_path, session_id):
                         last = (content if isinstance(content, str) else "",
                                 has_continuing_tools)
             if last is not None:
-                return last
+                return last[0], last[1] or bool(active_agents)
         except Exception:
             continue
     return "", False
