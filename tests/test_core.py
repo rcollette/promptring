@@ -115,6 +115,65 @@ class Enrich(unittest.TestCase):
         out = enrich.summarize("line one\nline two\nline three")
         self.assertNotIn("\n", out)
 
+    def _transcript(self, events):
+        fd, path = tempfile.mkstemp(suffix=".jsonl")
+        os.close(fd)
+        with open(path, "w") as fh:
+            for event in events:
+                fh.write(json.dumps(event) + "\n")
+        self.addCleanup(os.remove, path)
+        return path
+
+    def test_latest_empty_tool_request_replaces_older_text(self):
+        path = self._transcript([
+            {"type": "assistant.message",
+             "data": {"content": "Everything is complete.", "toolRequests": []}},
+            {"type": "assistant.message",
+             "data": {"content": "", "toolRequests": [
+                 {"name": "task", "arguments": {"prompt": "Continue work"}}
+             ]}},
+        ])
+        self.assertEqual(enrich.last_assistant_state(path, ""),
+                         ("", True))
+        self.assertEqual(enrich.last_assistant_message(path, ""), "")
+
+    def test_final_text_has_no_pending_tools(self):
+        path = self._transcript([
+            {"type": "assistant.message",
+             "data": {"content": "Inspecting.", "toolRequests": [{"name": "bash"}]}},
+            {"type": "assistant.message",
+             "data": {"content": "All tests pass.", "toolRequests": []}},
+        ])
+        self.assertEqual(enrich.last_assistant_state(path, ""),
+                         ("All tests pass.", False))
+
+
+class IntermediateTurnSuppression(unittest.TestCase):
+    def test_done_is_suppressed_while_tools_are_pending(self):
+        saved = pr.enrich, pr.deliver, pr.session_label
+        seen = []
+        try:
+            pr.enrich = lambda payload: ("repo", "", "", True)
+            pr.deliver = lambda spec: seen.append(spec) or True
+            pr.session_label = lambda folder: folder
+            self.assertEqual(pr.main(["promptring.py", "done"]), 0)
+            self.assertEqual(seen, [])
+        finally:
+            pr.enrich, pr.deliver, pr.session_label = saved
+
+    def test_done_is_delivered_after_final_response(self):
+        saved = pr.enrich, pr.deliver, pr.session_label
+        seen = []
+        try:
+            pr.enrich = lambda payload: ("repo", "All done.", "All done.", False)
+            pr.deliver = lambda spec: seen.append(spec) or True
+            pr.session_label = lambda folder: folder
+            self.assertEqual(pr.main(["promptring.py", "done"]), 0)
+            self.assertEqual(len(seen), 1)
+            self.assertEqual(seen[0]["category"], "done")
+        finally:
+            pr.enrich, pr.deliver, pr.session_label = saved
+
 
 class MergeHooks(unittest.TestCase):
     def _src(self):

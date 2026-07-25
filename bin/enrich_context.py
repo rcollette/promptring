@@ -61,8 +61,13 @@ def summarize(text):
     return chosen
 
 
-def last_assistant_message(transcript_path, session_id):
-    """Return the content of the final assistant.message in the transcript."""
+def last_assistant_state(transcript_path, session_id):
+    """Return ``(content, has_tool_requests)`` for the final assistant event.
+
+    An assistant message that requests tools commonly has empty content.  It
+    must still replace the previous message: otherwise callers can mistake an
+    older completion-looking response for the end of the current turn.
+    """
     paths = []
     if transcript_path:
         paths.append(transcript_path)
@@ -74,7 +79,7 @@ def last_assistant_message(transcript_path, session_id):
         try:
             if not p or not os.path.isfile(p):
                 continue
-            last = ""
+            last = None
             with open(p, encoding="utf-8", errors="replace") as fh:
                 for ln in fh:
                     ln = ln.strip()
@@ -85,14 +90,23 @@ def last_assistant_message(transcript_path, session_id):
                     except Exception:
                         continue
                     if obj.get("type") == "assistant.message":
-                        content = (obj.get("data") or {}).get("content")
-                        if content:
-                            last = content
-            if last:
+                        data = obj.get("data") or {}
+                        content = data.get("content")
+                        requests = data.get("toolRequests")
+                        if requests is None:
+                            requests = data.get("tool_requests")
+                        last = (content if isinstance(content, str) else "",
+                                bool(requests))
+            if last is not None:
                 return last
         except Exception:
             continue
-    return ""
+    return "", False
+
+
+def last_assistant_message(transcript_path, session_id):
+    """Return the content of the final assistant.message in the transcript."""
+    return last_assistant_state(transcript_path, session_id)[0]
 
 
 def main():

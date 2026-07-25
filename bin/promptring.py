@@ -75,23 +75,25 @@ def read_payload():
 
 
 def enrich(payload):
-    """(folder, summary, last_msg) derived from the hook payload.
+    """(folder, summary, last_msg, pending_tools) from the hook payload.
 
     `last_msg` is the raw final assistant message (used to tell whether the
     agent is asking the user for direction vs. reporting completion).
-    Any field may be ''."""
+    `pending_tools` is true when that event requested more work, meaning this
+    agentStop is an intermediate turn and must not produce a completion alert.
+    Text fields may be ''."""
     cwd = payload.get("cwd") or ""
     folder = os.path.basename(cwd.rstrip("/\\")) if cwd else ""
-    summary, last_msg = "", ""
+    summary, last_msg, pending_tools = "", "", False
     if enrich_context is not None:
         sid = payload.get("session_id") or payload.get("sessionId") or ""
         tp  = payload.get("transcript_path") or payload.get("transcriptPath") or ""
         try:
-            last_msg = enrich_context.last_assistant_message(tp, sid) or ""
+            last_msg, pending_tools = enrich_context.last_assistant_state(tp, sid)
             summary = enrich_context.summarize(last_msg)
         except Exception:
-            summary, last_msg = "", ""
-    return folder, summary, last_msg
+            summary, last_msg, pending_tools = "", "", False
+    return folder, summary, last_msg, pending_tools
 
 
 # ── intent: is the agent asking for direction, or reporting done? ────
@@ -579,7 +581,13 @@ def main(argv):
     key = argv[1]
     message = argv[2] if len(argv) > 2 else ""
     payload = read_payload()
-    folder, summary, last_msg = enrich(payload)
+    folder, summary, last_msg, pending_tools = enrich(payload)
+    # Copilot emits agentStop at assistant turn boundaries, including turns
+    # whose final event dispatches tools.  The CLI is still "Working" then;
+    # notifying here produces one false completion per intermediate turn.
+    if key == "done" and not message and pending_tools:
+        _dbg("suppressed intermediate agentStop with pending tool requests")
+        return 0
     label = session_label(folder)
     # agentStop fires "done" on every turn-end; if the agent actually closed
     # by asking the user for direction, deliver it as an input request instead.
