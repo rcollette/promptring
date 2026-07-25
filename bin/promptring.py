@@ -347,8 +347,21 @@ def _spawn(cmd):
     ENOEXEC — Popen raises synchronously in that case). Callers use the result
     to fall back to another backend."""
     try:
-        subprocess.Popen(cmd, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+        kwargs = {
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL,
+            "stdin": subprocess.DEVNULL,
+        }
+        if IS_WINDOWS:
+            # Keep the notifier alive after the short-lived hook process exits.
+            kwargs["creationflags"] = (
+                getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                | getattr(subprocess, "DETACHED_PROCESS", 0))
+        else:
+            # A new session prevents the hook shell's exit/SIGHUP from taking
+            # down the notification helper before it displays the banner.
+            kwargs["start_new_session"] = True
+        subprocess.Popen(cmd, **kwargs)
         return True
     except Exception as e:
         _dbg(f"_spawn failed for {(cmd[0] if cmd else '?')!r}: {e}")
@@ -360,9 +373,9 @@ def deliver_macos(spec):
                            "Promptring.app", "Contents", "MacOS", "promptring")
     delivered = False
     if os.path.exists(app_bin):
-        _spawn([app_bin, "--title", spec["title"],
-                "--subtitle", spec["subtitle"], "--message", spec["body"]])
-        delivered = True
+        delivered = _spawn(
+            [app_bin, "--title", spec["title"],
+             "--subtitle", spec["subtitle"], "--message", spec["body"]])
         # iTerm bonus: bounce the dock to grab attention.
         if os.environ.get("TERM_PROGRAM") == "iTerm.app":
             pty = _macos_find_pty()

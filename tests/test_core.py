@@ -100,6 +100,39 @@ class Sound(unittest.TestCase):
         del os.environ["COPILOT_NOTIFY_SOUND"]
 
 
+class DetachedSpawn(unittest.TestCase):
+    def test_posix_child_starts_in_a_new_session(self):
+        with mock.patch.object(pr.subprocess, "Popen") as popen:
+            with mock.patch.object(pr, "IS_WINDOWS", False):
+                self.assertTrue(pr._spawn(["notifier"]))
+        self.assertTrue(popen.call_args.kwargs["start_new_session"])
+        self.assertIs(popen.call_args.kwargs["stdin"], pr.subprocess.DEVNULL)
+
+    def test_windows_child_uses_detached_creation_flags(self):
+        with mock.patch.object(pr.subprocess, "Popen") as popen:
+            with mock.patch.object(pr, "IS_WINDOWS", True):
+                self.assertTrue(pr._spawn(["notifier"]))
+        self.assertIn("creationflags", popen.call_args.kwargs)
+        self.assertNotIn("start_new_session", popen.call_args.kwargs)
+
+    def test_macos_delivery_reports_spawn_failure(self):
+        saved = pr.HOME_DIR, pr._spawn
+        try:
+            with tempfile.TemporaryDirectory() as home:
+                app_bin = os.path.join(
+                    home, "platform", "macos", "Promptring.app",
+                    "Contents", "MacOS", "promptring")
+                os.makedirs(os.path.dirname(app_bin))
+                open(app_bin, "w").close()
+                pr.HOME_DIR = home
+                pr._spawn = lambda cmd: False
+                spec = pr.compose("done", "complete", "session", "")
+                spec["sound_file"] = ""
+                self.assertFalse(pr.deliver_macos(spec))
+        finally:
+            pr.HOME_DIR, pr._spawn = saved
+
+
 class Enrich(unittest.TestCase):
     def test_summarize_strips_markdown(self):
         out = enrich.summarize("## Done\n- **fixed** the `bug`")
