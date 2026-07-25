@@ -11,6 +11,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.path.join(REPO, "bin")
@@ -147,6 +148,74 @@ class Enrich(unittest.TestCase):
         self.assertEqual(enrich.last_assistant_state(path, ""),
                          ("All tests pass.", False))
 
+    def test_task_complete_is_a_terminal_tool_request(self):
+        path = self._transcript([
+            {"type": "assistant.message",
+             "data": {"content": "", "toolRequests": [
+                 {"name": "task_complete",
+                  "arguments": {"summary": "All work is complete."}}
+             ]}},
+        ])
+        self.assertEqual(enrich.last_assistant_state(path, ""),
+                         ("", False))
+
+    def test_snake_case_tool_requests_are_supported(self):
+        path = self._transcript([
+            {"type": "assistant.message",
+             "data": {"content": None, "tool_requests": [{"name": "bash"}]}},
+        ])
+        self.assertEqual(enrich.last_assistant_state(path, ""),
+                         ("", True))
+
+    def test_malformed_tool_request_is_treated_as_continuing(self):
+        path = self._transcript([
+            {"type": "assistant.message",
+             "data": {"content": "", "toolRequests": ["unknown"]}},
+        ])
+        self.assertEqual(enrich.last_assistant_state(path, ""),
+                         ("", True))
+
+    def test_missing_transcript_returns_empty_final_state(self):
+        self.assertEqual(
+            enrich.last_assistant_state("/nonexistent/promptring.jsonl", ""),
+            ("", False))
+
+    def test_unreadable_transcript_falls_back_safely(self):
+        path = self._transcript([])
+        with mock.patch("builtins.open", side_effect=OSError("unreadable")):
+            self.assertEqual(enrich.last_assistant_state(path, ""),
+                             ("", False))
+
+
+class OrchestratorEnrichment(unittest.TestCase):
+    def test_enrich_returns_summary_and_pending_state(self):
+        saved = pr.enrich_context.last_assistant_state
+        try:
+            pr.enrich_context.last_assistant_state = (
+                lambda transcript, session: ("Running a tool.", True))
+            self.assertEqual(
+                pr.enrich({
+                    "cwd": "/tmp/example",
+                    "sessionId": "session",
+                    "transcriptPath": "/tmp/events.jsonl",
+                }),
+                ("example", "Running a tool.", "Running a tool.", True))
+        finally:
+            pr.enrich_context.last_assistant_state = saved
+
+    def test_enrich_degrades_safely_when_transcript_read_fails(self):
+        saved = pr.enrich_context.last_assistant_state
+        try:
+            def fail(transcript, session):
+                raise OSError("unreadable")
+
+            pr.enrich_context.last_assistant_state = fail
+            self.assertEqual(
+                pr.enrich({"cwd": "/tmp/example"}),
+                ("example", "", "", False))
+        finally:
+            pr.enrich_context.last_assistant_state = saved
+
 
 class IntermediateTurnSuppression(unittest.TestCase):
     def test_done_is_suppressed_while_tools_are_pending(self):
@@ -171,6 +240,20 @@ class IntermediateTurnSuppression(unittest.TestCase):
             self.assertEqual(pr.main(["promptring.py", "done"]), 0)
             self.assertEqual(len(seen), 1)
             self.assertEqual(seen[0]["category"], "done")
+        finally:
+            pr.enrich, pr.deliver, pr.session_label = saved
+
+    def test_explicit_done_message_is_not_suppressed(self):
+        saved = pr.enrich, pr.deliver, pr.session_label
+        seen = []
+        try:
+            pr.enrich = lambda payload: ("repo", "", "", True)
+            pr.deliver = lambda spec: seen.append(spec) or True
+            pr.session_label = lambda folder: folder
+            self.assertEqual(
+                pr.main(["promptring.py", "done", "Explicit completion"]), 0)
+            self.assertEqual(len(seen), 1)
+            self.assertEqual(seen[0]["body"], "Explicit completion")
         finally:
             pr.enrich, pr.deliver, pr.session_label = saved
 

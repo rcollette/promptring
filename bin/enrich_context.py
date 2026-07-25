@@ -18,6 +18,7 @@ import sys, os, json, glob, re
 
 MAX = 140  # max summary length
 MIN_MEANINGFUL = 12  # shorter cleaned lines are treated as lead-ins/labels
+TERMINAL_TOOLS = {"task_complete"}
 
 
 def _clean_md(line):
@@ -95,8 +96,13 @@ def last_assistant_state(transcript_path, session_id):
                         requests = data.get("toolRequests")
                         if requests is None:
                             requests = data.get("tool_requests")
+                        has_continuing_tools = bool(
+                            requests and not all(
+                                isinstance(request, dict)
+                                and request.get("name") in TERMINAL_TOOLS
+                                for request in requests))
                         last = (content if isinstance(content, str) else "",
-                                bool(requests))
+                                has_continuing_tools)
             if last is not None:
                 return last
         except Exception:
