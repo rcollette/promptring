@@ -96,6 +96,19 @@ def enrich(payload):
     return folder, summary, last_msg, pending_tools
 
 
+def is_subagent_stop(payload):
+    """True for Copilot subtask stops reported through the agentStop hook.
+
+    Copilot's built-in general-purpose subagents do not emit subagentStop.
+    Instead they invoke agentStop with a tool-call session ID and no transcript,
+    while the main agent supplies its UUID session ID and transcript path.
+    """
+    sid = payload.get("session_id") or payload.get("sessionId") or ""
+    transcript = (
+        payload.get("transcript_path") or payload.get("transcriptPath") or "")
+    return sid.startswith("call_") and not transcript
+
+
 # ── intent: is the agent asking for direction, or reporting done? ────
 #  The Copilot CLI fires `agentStop` on *every* turn-end with a hardcoded
 #  stop reason, so it can't tell us "done" from "waiting on you". A turn is
@@ -581,6 +594,9 @@ def main(argv):
     key = argv[1]
     message = argv[2] if len(argv) > 2 else ""
     payload = read_payload()
+    if key == "done" and not message and is_subagent_stop(payload):
+        _dbg("suppressed subagent agentStop")
+        return 0
     folder, summary, last_msg, pending_tools = enrich(payload)
     # Copilot emits agentStop at assistant turn boundaries, including turns
     # whose final event dispatches tools.  The CLI is still "Working" then;

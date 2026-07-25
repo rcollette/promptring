@@ -218,6 +218,40 @@ class OrchestratorEnrichment(unittest.TestCase):
 
 
 class IntermediateTurnSuppression(unittest.TestCase):
+    def test_subagent_stop_is_suppressed(self):
+        saved = pr.read_payload, pr.enrich, pr.deliver
+        seen = []
+        try:
+            pr.read_payload = lambda: {
+                "sessionId": "call_x5XYDOyGj4050XLWoPcp1Sp1",
+                "transcriptPath": "",
+            }
+            pr.enrich = lambda payload: self.fail(
+                "subagent payload should be rejected before enrichment")
+            pr.deliver = lambda spec: seen.append(spec) or True
+            self.assertEqual(pr.main(["promptring.py", "done"]), 0)
+            self.assertEqual(seen, [])
+        finally:
+            pr.read_payload, pr.enrich, pr.deliver = saved
+
+    def test_snake_case_subagent_payload_is_detected(self):
+        self.assertTrue(pr.is_subagent_stop({
+            "session_id": "call_subtask",
+            "transcript_path": "",
+        }))
+
+    def test_main_agent_payload_is_not_a_subagent(self):
+        self.assertFalse(pr.is_subagent_stop({
+            "sessionId": "c2a4fd0c-e856-42ee-a0e8-0e2968bea42a",
+            "transcriptPath": "/tmp/session/events.jsonl",
+        }))
+
+    def test_call_id_with_transcript_is_not_suppressed(self):
+        self.assertFalse(pr.is_subagent_stop({
+            "sessionId": "call_unusual_main",
+            "transcriptPath": "/tmp/session/events.jsonl",
+        }))
+
     def test_done_is_suppressed_while_tools_are_pending(self):
         saved = pr.enrich, pr.deliver, pr.session_label
         seen = []
@@ -408,6 +442,26 @@ class DeliveryFallback(unittest.TestCase):
         finally:
             (pr.IS_MACOS, pr.IS_WINDOWS, pr.IS_LINUX, pr.IS_WSL,
              pr.deliver_wsl_inline, pr.deliver_linux) = saved
+
+    def test_linux_uses_linux_backend(self):
+        saved = (pr.IS_MACOS, pr.IS_WINDOWS, pr.IS_LINUX, pr.IS_WSL,
+                 pr.deliver_linux)
+        try:
+            pr.IS_MACOS = pr.IS_WINDOWS = pr.IS_WSL = False
+            pr.IS_LINUX = True
+            pr.deliver_linux = lambda spec: spec["category"] == "done"
+            self.assertTrue(pr.deliver(pr.compose("done", "x", "lbl", "")))
+        finally:
+            (pr.IS_MACOS, pr.IS_WINDOWS, pr.IS_LINUX, pr.IS_WSL,
+             pr.deliver_linux) = saved
+
+    def test_unknown_platform_has_no_backend(self):
+        saved = pr.IS_MACOS, pr.IS_WINDOWS, pr.IS_LINUX, pr.IS_WSL
+        try:
+            pr.IS_MACOS = pr.IS_WINDOWS = pr.IS_LINUX = pr.IS_WSL = False
+            self.assertFalse(pr.deliver(pr.compose("done", "x", "lbl", "")))
+        finally:
+            pr.IS_MACOS, pr.IS_WINDOWS, pr.IS_LINUX, pr.IS_WSL = saved
 
 
     def test_stage_avoids_basename_collisions(self):
